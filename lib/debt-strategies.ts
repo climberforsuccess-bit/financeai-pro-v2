@@ -21,40 +21,96 @@ export interface StrategyComparison {
   best: PayoffPlan & { strategy: string }
 }
 
-export function calculateAvalancheStrategy(
-  debts: Debt[],
-  monthlyPayment: number
-): PayoffPlan {
-  const sortedDebts = [...debts].sort(
-    (a, b) => (b.interest_rate || 0) - (a.interest_rate || 0)
-  )
+// Tope de seguridad: garantiza que la simulación siempre termina,
+// incluso si el presupuesto mensual no cubre los intereses.
+const MAX_MONTHS = 600
 
-  const debtsWithPlan: DebtWithPlan[] = sortedDebts.map((debt) => ({
-    ...debt,
-    payoffMonth: 0,
-    totalInterestOnDebt: 0,
-    monthlyPayment: debt.minimum_payment || 0,
-  }))
+interface SimDebt {
+  debt: Debt
+  balance: number
+  rate: number
+  min: number
+  payoffMonth: number
+  interestPaid: number
+}
+
+// Simulación mes a mes, modelo adaptado de Smart Card Saver:
+// 1) se acumula el interés mensual de cada deuda viva,
+// 2) se pagan los mínimos de todas,
+// 3) el resto del presupuesto va a la deuda objetivo según la estrategia.
+// `sortTarget` define el orden de pago: la primera deuda viva en ese
+// orden es el objetivo del extra. Devuelve las deudas en ese orden,
+// con el mes en que cada una se liquida (0 si no se liquida en el tope).
+function simulate(
+  debts: Debt[],
+  monthlyPayment: number,
+  sortTarget: (a: SimDebt, b: SimDebt) => number
+): PayoffPlan {
+  const sim: SimDebt[] = debts
+    .filter((d) => d.current_balance > 0)
+    .map((d) => ({
+      debt: d,
+      balance: d.current_balance,
+      rate: d.interest_rate || 0,
+      min: d.minimum_payment || 0,
+      payoffMonth: 0,
+      interestPaid: 0,
+    }))
+
+  if (sim.length === 0) {
+    return { debts: [], totalMonths: 0, totalInterestPaid: 0 }
+  }
+
+  const ordered = [...sim].sort(sortTarget)
 
   let totalInterestPaid = 0
   let month = 0
 
-  for (const debt of debtsWithPlan) {
-    let balance = debt.current_balance
-    let interestPaid = 0
-    const monthlyRate = (debt.interest_rate || 0) / 100 / 12
+  while (sim.some((d) => d.balance > 0.01) && month < MAX_MONTHS) {
+    month++
 
-    while (balance > 0) {
-      month++
-      const interest = balance * monthlyRate
-      interestPaid += interest
-      balance = Math.max(0, balance + interest - monthlyPayment)
+    // 1. Interés mensual de cada deuda viva
+    for (const d of sim) {
+      if (d.balance > 0.01) {
+        const interest = (d.balance * d.rate) / 100 / 12
+        d.balance += interest
+        d.interestPaid += interest
+        totalInterestPaid += interest
+      }
     }
 
-    debt.payoffMonth = month
-    debt.totalInterestOnDebt = interestPaid
-    totalInterestPaid += interestPaid
+    // 2. Mínimos primero
+    let remaining = monthlyPayment
+    for (const d of sim) {
+      if (d.balance <= 0.01 || remaining <= 0) continue
+      const pay = Math.min(d.min, d.balance, remaining)
+      d.balance -= pay
+      remaining -= pay
+    }
+
+    // 3. El extra va a la deuda objetivo
+    const target = ordered.find((d) => d.balance > 0.01)
+    if (target && remaining > 0) {
+      const pay = Math.min(remaining, target.balance)
+      target.balance -= pay
+      remaining -= pay
+    }
+
+    // 4. Registrar liquidaciones
+    for (const d of sim) {
+      if (d.balance <= 0.01 && d.payoffMonth === 0) {
+        d.payoffMonth = month
+        d.balance = 0
+      }
+    }
   }
+
+  const debtsWithPlan: DebtWithPlan[] = ordered.map((d) => ({
+    ...d.debt,
+    payoffMonth: d.payoffMonth,
+    totalInterestOnDebt: d.interestPaid,
+    monthlyPayment: d.min,
+  }))
 
   return {
     debts: debtsWithPlan,
@@ -63,46 +119,20 @@ export function calculateAvalancheStrategy(
   }
 }
 
+export function calculateAvalancheStrategy(
+  debts: Debt[],
+  monthlyPayment: number
+): PayoffPlan {
+  // Mayor tasa de interés primero
+  return simulate(debts, monthlyPayment, (a, b) => b.rate - a.rate)
+}
+
 export function calculateSnowballStrategy(
   debts: Debt[],
   monthlyPayment: number
 ): PayoffPlan {
-  const sortedDebts = [...debts].sort(
-    (a, b) => a.current_balance - b.current_balance
-  )
-
-  const debtsWithPlan: DebtWithPlan[] = sortedDebts.map((debt) => ({
-    ...debt,
-    payoffMonth: 0,
-    totalInterestOnDebt: 0,
-    monthlyPayment: debt.minimum_payment || 0,
-  }))
-
-  let totalInterestPaid = 0
-  let month = 0
-
-  for (const debt of debtsWithPlan) {
-    let balance = debt.current_balance
-    let interestPaid = 0
-    const monthlyRate = (debt.interest_rate || 0) / 100 / 12
-
-    while (balance > 0) {
-      month++
-      const interest = balance * monthlyRate
-      interestPaid += interest
-      balance = Math.max(0, balance + interest - monthlyPayment)
-    }
-
-    debt.payoffMonth = month
-    debt.totalInterestOnDebt = interestPaid
-    totalInterestPaid += interestPaid
-  }
-
-  return {
-    debts: debtsWithPlan,
-    totalMonths: month,
-    totalInterestPaid,
-  }
+  // Menor saldo primero
+  return simulate(debts, monthlyPayment, (a, b) => a.balance - b.balance)
 }
 
 export function calculateConsolidationStrategy(
@@ -125,7 +155,7 @@ export function calculateConsolidationStrategy(
   let month = 0
   const monthlyRate = avgInterestRate / 100 / 12
 
-  while (balance > 0) {
+  while (balance > 0 && month < MAX_MONTHS) {
     month++
     const interest = balance * monthlyRate
     interestPaid += interest
@@ -148,46 +178,14 @@ export function calculateHybridStrategy(
   debts: Debt[],
   monthlyPayment: number
 ): PayoffPlan {
-  const highInterestDebts = debts.filter((d) => (d.interest_rate || 0) > 15)
-  const otherDebts = debts.filter((d) => (d.interest_rate || 0) <= 15)
-
-  const allDebts = [
-    ...highInterestDebts.sort((a, b) => (b.interest_rate || 0) - (a.interest_rate || 0)),
-    ...otherDebts.sort((a, b) => a.current_balance - b.current_balance),
-  ]
-
-  const debtsWithPlan: DebtWithPlan[] = allDebts.map((debt) => ({
-    ...debt,
-    payoffMonth: 0,
-    totalInterestOnDebt: 0,
-    monthlyPayment: debt.minimum_payment || 0,
-  }))
-
-  let totalInterestPaid = 0
-  let month = 0
-
-  for (const debt of debtsWithPlan) {
-    let balance = debt.current_balance
-    let interestPaid = 0
-    const monthlyRate = (debt.interest_rate || 0) / 100 / 12
-
-    while (balance > 0) {
-      month++
-      const interest = balance * monthlyRate
-      interestPaid += interest
-      balance = Math.max(0, balance + interest - monthlyPayment)
-    }
-
-    debt.payoffMonth = month
-    debt.totalInterestOnDebt = interestPaid
-    totalInterestPaid += interestPaid
-  }
-
-  return {
-    debts: debtsWithPlan,
-    totalMonths: month,
-    totalInterestPaid,
-  }
+  // Deudas con tasa alta (>15%) primero por tasa, el resto por saldo
+  return simulate(debts, monthlyPayment, (a, b) => {
+    const aHigh = a.rate > 15 ? 0 : 1
+    const bHigh = b.rate > 15 ? 0 : 1
+    if (aHigh !== bHigh) return aHigh - bHigh
+    if (aHigh === 0) return b.rate - a.rate
+    return a.balance - b.balance
+  })
 }
 
 export function compareStrategies(

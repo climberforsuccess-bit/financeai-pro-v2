@@ -32,7 +32,7 @@ export default function SignupPage() {
 
     try {
       // 1. Crear el usuario
-      const { data, error: signUpError } = await supabase.auth.signUp({
+      const { error: signUpError } = await supabase.auth.signUp({
         email,
         password,
       })

@@ -31,8 +31,8 @@ export function middleware(request: NextRequest) {
   }
 
   // Busca cualquier cookie de sesión de Supabase
-  const hasSessionCookie = Array.from(request.cookies.entries()).some(
-    ([key]) => key.includes('auth-token') || key.includes('auth_session')
+  const hasSessionCookie = request.cookies.getAll().some(
+    (cookie) => cookie.name.includes('auth-token') || cookie.name.includes('auth_session')
   )
 
   if (!hasSessionCookie) {

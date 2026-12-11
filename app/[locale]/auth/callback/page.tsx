@@ -1,14 +1,13 @@
 'use client'
 
 import { useEffect } from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useRouter } from 'next/navigation'
 import { useLocale } from 'next-intl'
 import { supabase } from '@/lib/supabase/client'
 
 export default function AuthCallbackPage() {
   const router = useRouter()
   const locale = useLocale()
-  const searchParams = useSearchParams()
 
   useEffect(() => {
     const handleCallback = async () => {
@@ -33,7 +32,7 @@ export default function AuthCallbackPage() {
         }
 
         // Verifica o crea el perfil
-        const { data: profile, error: profileError } = await supabase
+        const { error: profileError } = await supabase
           .from('profiles')
           .select('id')
           .eq('user_id', session.user.id)
